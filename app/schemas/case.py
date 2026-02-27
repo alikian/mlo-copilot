@@ -18,7 +18,6 @@ class Deal(BaseModel):
     target_close_days: Optional[int] = None
 
 class CaseCreate(BaseModel):
-    tenant_id: str = Field(min_length=1)
     created_by: Optional[CreatedBy] = None
     status: Status = "intake"
     deal: Optional[Deal] = None
