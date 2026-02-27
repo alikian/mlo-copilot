@@ -36,8 +36,8 @@ class CaseModel(Model):
         if settings.dynamo_endpoint_url:
             host = settings.dynamo_endpoint_url
 
-    pk = UnicodeAttribute(hash_key=True)   # TENANT#{tenant_id}
-    sk = UnicodeAttribute(range_key=True)  # CASE#{case_id}
+    pk = UnicodeAttribute(hash_key=True, attr_name='PK')   # TENANT#{tenant_id}
+    sk = UnicodeAttribute(range_key=True, attr_name='SK')  # CASE#{case_id}
 
     entity_type = UnicodeAttribute(default="CASE")
     case_id = UnicodeAttribute()
@@ -63,12 +63,12 @@ class CaseModel(Model):
     risk_flags_json = UnicodeAttribute(null=True)
 
     # GSI helpers (optional; only if you add GSIs in CloudFormation)
-    gsi1pk = UnicodeAttribute(null=True)  # CASE#{case_id}
-    gsi1sk = UnicodeAttribute(null=True)  # TENANT#{tenant_id}
-    gsi2pk = UnicodeAttribute(null=True)  # TENANT#{tenant_id}#STATUS#{status}
-    gsi2sk = UnicodeAttribute(null=True)  # updated_at ISO string
-    gsi3pk = UnicodeAttribute(null=True)  # TENANT#{tenant_id}#USER#{user_id}
-    gsi3sk = UnicodeAttribute(null=True)  # created_at ISO string
+    gsi1pk = UnicodeAttribute(null=True, attr_name='GSI1PK')  # CASE#{case_id}
+    gsi1sk = UnicodeAttribute(null=True, attr_name='GSI1SK')  # TENANT#{tenant_id}
+    gsi2pk = UnicodeAttribute(null=True, attr_name='GSI2PK')  # TENANT#{tenant_id}#STATUS#{status}
+    gsi2sk = UnicodeAttribute(null=True, attr_name='GSI2SK')  # updated_at ISO string
+    gsi3pk = UnicodeAttribute(null=True, attr_name='GSI3PK')  # TENANT#{tenant_id}#USER#{user_id}
+    gsi3sk = UnicodeAttribute(null=True, attr_name='GSI3SK')  # created_at ISO string
 
 class EventModel(Model):
     """
@@ -80,8 +80,8 @@ class EventModel(Model):
         if settings.dynamo_endpoint_url:
             host = settings.dynamo_endpoint_url
 
-    pk = UnicodeAttribute(hash_key=True)   # TENANT#{tenant_id}
-    sk = UnicodeAttribute(range_key=True)  # EVENT#{case_id}#{timestamp_iso}
+    pk = UnicodeAttribute(hash_key=True, attr_name='PK')   # TENANT#{tenant_id}
+    sk = UnicodeAttribute(range_key=True, attr_name='SK')  # EVENT#{case_id}#{timestamp_iso}
 
     entity_type = UnicodeAttribute(default="EVENT")
     case_id = UnicodeAttribute()
