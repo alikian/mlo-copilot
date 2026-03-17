@@ -6,9 +6,7 @@ from pynamodb.attributes import (
     UnicodeAttribute,
     UTCDateTimeAttribute,
     MapAttribute,
-    ListAttribute,
     NumberAttribute,
-    BooleanAttribute,
 )
 from app.core.config import settings
 
@@ -25,6 +23,11 @@ class DealMap(MapAttribute):
     property_type = UnicodeAttribute(null=True)
     state = UnicodeAttribute(null=True)
     target_close_days = NumberAttribute(null=True)
+
+class LoanTermsMap(MapAttribute):
+    rate = NumberAttribute(null=True)                    # e.g. 6.75 (percent)
+    term_months = NumberAttribute(null=True)             # e.g. 360
+    amortization_type = UnicodeAttribute(null=True)      # e.g. "fixed" | "arm"
 
 class CaseModel(Model):
     """
@@ -49,6 +52,7 @@ class CaseModel(Model):
 
     created_by = CreatedByMap(null=True)
     deal = DealMap(null=True)
+    loan_terms = LoanTermsMap(null=True)
 
     # Store your big JSON sections as MapAttributes or raw JSON strings.
     # PynamoDB MapAttribute is best when you know structure; otherwise use UnicodeAttribute JSON.

@@ -4,7 +4,7 @@ import json
 from datetime import datetime, timezone
 from typing import Optional, Any
 from fastapi import APIRouter, HTTPException, Query
-from app.schemas.case import CaseCreate, CasePatch, CaseOut, Deal
+from app.schemas.case import CaseCreate, CaseOut, Deal, LoanTerms
 from app.db.models import CaseModel, EventModel
 from app.utils.ids import new_uuid
 
@@ -12,6 +12,22 @@ router = APIRouter(tags=["cases"])
 
 def iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).isoformat()
+
+def deep_merge(base: dict, updates: dict) -> dict:
+    """
+    Deep merge two dictionaries. Updates are merged into base.
+    For lists, the entire list is replaced (not merged).
+    For dicts, recursively merge.
+    """
+    result = base.copy()
+    for key, value in updates.items():
+        if key in result and isinstance(result[key], dict) and isinstance(value, dict):
+            # Recursively merge nested dicts
+            result[key] = deep_merge(result[key], value)
+        else:
+            # Replace value (including lists and primitives)
+            result[key] = value
+    return result
 
 def to_case_out(item: CaseModel) -> CaseOut:
     payload = json.loads(item.payload_json) if item.payload_json else {}
@@ -34,6 +50,14 @@ def to_case_out(item: CaseModel) -> CaseOut:
             target_close_days=int(item.deal.target_close_days) if item.deal.target_close_days is not None else None,
         )
 
+    loan_terms = None
+    if item.loan_terms:
+        loan_terms = LoanTerms(
+            rate=float(item.loan_terms.rate) if item.loan_terms.rate is not None else None,
+            term_months=int(item.loan_terms.term_months) if item.loan_terms.term_months is not None else None,
+            amortization_type=item.loan_terms.amortization_type,
+        )
+
     return CaseOut(
         case_id=item.case_id,
         tenant_id=item.tenant_id,
@@ -41,6 +65,7 @@ def to_case_out(item: CaseModel) -> CaseOut:
         created_at=item.created_at,
         updated_at=item.updated_at,
         deal=deal,
+        loan_terms=loan_terms,
         payload=payload,
         calculations=calculations,
         risk_flags=risk_flags,
@@ -95,6 +120,10 @@ def create_case(tenant_id: str, req: CaseCreate):
     if req.deal:
         deal_map = req.deal.model_dump(exclude_none=True)
 
+    loan_terms_map = None
+    if req.loan_terms:
+        loan_terms_map = req.loan_terms.model_dump(exclude_none=True)
+
     item = CaseModel(
         pk=pk,
         sk=sk,
@@ -110,6 +139,8 @@ def create_case(tenant_id: str, req: CaseCreate):
         item.created_by = created_by_map
     if deal_map:
         item.deal = deal_map
+    if loan_terms_map:
+        item.loan_terms = loan_terms_map
 
     # Optional GSI fields
     item.gsi1pk = f"CASE#{case_id}"
@@ -161,7 +192,7 @@ def get_case(tenant_id: str, case_id: str):
 
 # Update a case
 @router.patch("/tenants/{tenant_id}/cases/{case_id}", response_model=CaseOut)
-def patch_case(tenant_id: str, case_id: str, req: CasePatch):
+def patch_case(tenant_id: str, case_id: str, req: dict[str, Any]):
     pk = f"TENANT#{tenant_id}"
     sk = f"CASE#{case_id}"
 
@@ -174,33 +205,73 @@ def patch_case(tenant_id: str, case_id: str, req: CasePatch):
 
     now = datetime.now(timezone.utc)
 
-    # Merge payload
-    if req.payload is not None:
-        existing = json.loads(item.payload_json) if item.payload_json else {}
-        existing.update(req.payload)
-        item.payload_json = json.dumps(existing, separators=(",", ":"), ensure_ascii=False)
+    # DEBUG: Log incoming request
+    print(f"\n{'='*60}")
+    print(f"PATCH REQUEST - Case: {case_id}")
+    print(f"Request keys: {list(req.keys())}")
+    print(f"Has 'payload' key: {'payload' in req}")
+    print(f"Has 'borrowers' key: {'borrowers' in req}")
+    if 'borrowers' in req:
+        print(f"Borrowers count: {len(req['borrowers'])}")
+        print(f"First borrower keys: {list(req['borrowers'][0].keys()) if req['borrowers'] else 'None'}")
 
-    # Update deal
-    if req.deal is not None:
-        item.deal = req.deal.model_dump(exclude_none=True)
+    # Handle both structured format (with "payload" key) and flat format (everything in req)
+    # If there's a "payload" key, use it; otherwise treat the entire request as payload
+    if "payload" in req:
+        # Structured format: {"payload": {...}, "deal": {...}, "status": "..."}
+        payload_update = req.get("payload")
+        print(f"Using STRUCTURED format")
+    else:
+        # Flat format: {"deal": {...}, "borrowers": [...], "income": {...}}
+        # Everything except special keys goes into payload
+        special_keys = {"status", "calculations", "risk_flags", "loan_terms"}
+        payload_update = {k: v for k, v in req.items() if k not in special_keys and k != "deal"}
+        print(f"Using FLAT format")
+        print(f"Payload update keys: {list(payload_update.keys())}")
+
+    # Merge payload using deep merge
+    if payload_update:
+        existing = json.loads(item.payload_json) if item.payload_json else {}
+        print(f"Existing payload keys: {list(existing.keys())}")
+        merged = deep_merge(existing, payload_update)
+        print(f"Merged payload keys: {list(merged.keys())}")
+        if 'borrowers' in merged:
+            print(f"Merged borrowers count: {len(merged['borrowers'])}")
+        item.payload_json = json.dumps(merged, separators=(",", ":"), ensure_ascii=False)
+        print(f"Saved payload_json length: {len(item.payload_json)}")
+        print(f"{'='*60}\n")
+
+    # Update deal (can be in req.deal or req.payload.deal depending on format)
+    if "deal" in req and req["deal"] is not None:
+        deal_data = req["deal"]
+        # Convert dict to proper format if needed, filtering out None values
+        item.deal = {k: v for k, v in deal_data.items() if v is not None}
+
+    # Update loan_terms
+    if "loan_terms" in req and req["loan_terms"] is not None:
+        lt_data = req["loan_terms"]
+        if isinstance(lt_data, dict):
+            item.loan_terms = {k: v for k, v in lt_data.items() if v is not None}
 
     # Update status
-    if req.status is not None:
-        item.status = req.status
-        item.gsi2pk = f"{pk}#STATUS#{req.status}"
+    if "status" in req and req["status"] is not None:
+        item.status = req["status"]
+        item.gsi2pk = f"{pk}#STATUS#{req['status']}"
 
     # Calculations
-    if req.calculations:
-        if "ltv" in req.calculations:
-            item.ltv = float(req.calculations["ltv"])
-        if "front_dti" in req.calculations:
-            item.front_dti = float(req.calculations["front_dti"])
-        if "back_dti" in req.calculations:
-            item.back_dti = float(req.calculations["back_dti"])
+    calculations = req.get("calculations")
+    if calculations:
+        if "ltv" in calculations:
+            item.ltv = float(calculations["ltv"])
+        if "front_dti" in calculations:
+            item.front_dti = float(calculations["front_dti"])
+        if "back_dti" in calculations:
+            item.back_dti = float(calculations["back_dti"])
 
     # Risk flags
-    if req.risk_flags is not None:
-        item.risk_flags_json = json.dumps(req.risk_flags, separators=(",", ":"), ensure_ascii=False)
+    risk_flags = req.get("risk_flags")
+    if risk_flags is not None:
+        item.risk_flags_json = json.dumps(risk_flags, separators=(",", ":"), ensure_ascii=False)
 
     item.updated_at = now
     item.gsi2sk = iso(now)
@@ -228,9 +299,43 @@ def patch_case(tenant_id: str, case_id: str, req: CasePatch):
 
     return to_case_out(item)
 
+# Debug endpoint to see raw DynamoDB data
+@router.get("/tenants/{tenant_id}/cases/{case_id}/debug")
+def debug_case(tenant_id: str, case_id: str):
+    """Debug endpoint to see raw data from DynamoDB"""
+    pk = f"TENANT#{tenant_id}"
+    sk = f"CASE#{case_id}"
+
+    try:
+        item = CaseModel.get(pk, sk)
+    except CaseModel.DoesNotExist:
+        raise HTTPException(status_code=404, detail="Case not found")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to read case: {e}")
+
+    # Parse the payload_json
+    payload = json.loads(item.payload_json) if item.payload_json else {}
+
+    return {
+        "case_id": item.case_id,
+        "tenant_id": item.tenant_id,
+        "status": item.status,
+        "payload_json_raw": item.payload_json,
+        "payload_parsed": payload,
+        "borrowers_in_payload": payload.get("borrowers", []),
+        "borrowers_count": len(payload.get("borrowers", [])),
+        "deal": {
+            "purpose": item.deal.purpose if item.deal else None,
+            "occupancy": item.deal.occupancy if item.deal else None,
+            "property_type": item.deal.property_type if item.deal else None,
+            "state": item.deal.state if item.deal else None,
+        } if item.deal else None,
+        "updated_at": item.updated_at,
+    }
+
 # Perform calculations on a case
 @router.post("/tenants/{tenant_id}/cases/{case_id}/calculate")
-def calculate_case(tenant_id: str, case_id: str, payload: dict[str, Any]):
+def calculate_case(tenant_id: str, case_id: str, payload: Optional[dict[str, Any]] = None):
     """
     Perform calculations on a case (LTV, DTI, etc.)
     Updates the calculations fields and creates an event.
@@ -247,16 +352,52 @@ def calculate_case(tenant_id: str, case_id: str, payload: dict[str, Any]):
 
     now = datetime.now(timezone.utc)
 
-    # TODO: Implement calculation logic here
-    # For now, just accept the calculations from the payload
-    calculations = payload.get("calculations", {})
+    payload = payload or {}
 
-    if "ltv" in calculations:
-        item.ltv = float(calculations["ltv"])
-    if "front_dti" in calculations:
-        item.front_dti = float(calculations["front_dti"])
-    if "back_dti" in calculations:
-        item.back_dti = float(calculations["back_dti"])
+    # Calculate values from the stored case payload in DynamoDB.
+    case_payload = json.loads(item.payload_json) if item.payload_json else {}
+
+    def to_float(value: Any) -> Optional[float]:
+        if value is None:
+            return None
+        if isinstance(value, (int, float)):
+            return float(value)
+        if isinstance(value, str):
+            cleaned = value.strip().replace(",", "").replace("$", "")
+            if cleaned == "" or cleaned.lower() == "unknown":
+                return None
+            if cleaned.endswith("%"):
+                cleaned = cleaned[:-1]
+            try:
+                return float(cleaned)
+            except ValueError:
+                return None
+        return None
+
+    property_data = case_payload.get("property", {}) if isinstance(case_payload.get("property"), dict) else {}
+    print(f"Property data keys:", list(property_data.keys()))
+    print(property_data)
+    liabilities_data = case_payload.get("liabilities", {}) if isinstance(case_payload.get("liabilities"), dict) else {}
+    income_data = case_payload.get("income", {}) if isinstance(case_payload.get("income"), dict) else {}
+
+    loan_amount = to_float(property_data.get("loan_amount"))
+    estimated_value = to_float(property_data.get("estimated_value"))
+    purchase_price = to_float(property_data.get("purchase_price"))
+    collateral_value = estimated_value if estimated_value and estimated_value > 0 else purchase_price
+
+    monthly_income = to_float(income_data.get("monthly_gross_income"))
+    housing_payment = to_float(liabilities_data.get("future_housing_payment_est"))
+    monthly_debts_total = to_float(liabilities_data.get("monthly_debts_total"))
+
+    if loan_amount is not None and collateral_value is not None and collateral_value > 0:
+        item.ltv = round((loan_amount / collateral_value) * 100, 2)
+
+    if monthly_income is not None and monthly_income > 0 and housing_payment is not None:
+        item.front_dti = round((housing_payment / monthly_income) * 100, 2)
+
+    if monthly_income is not None and monthly_income > 0 and housing_payment is not None:
+        debts = monthly_debts_total if monthly_debts_total is not None else 0.0
+        item.back_dti = round(((housing_payment + debts) / monthly_income) * 100, 2)
 
     item.updated_at = now
 
@@ -338,7 +479,7 @@ def query_guidelines(tenant_id: str, case_id: str, payload: dict[str, Any]):
 
 # Create a snapshot of case state
 @router.post("/tenants/{tenant_id}/cases/{case_id}/snapshot")
-def create_snapshot(tenant_id: str, case_id: str, payload: dict[str, Any]):
+def create_snapshot(tenant_id: str, case_id: str, payload: Optional[dict[str, Any]] = None):
     """
     Create a snapshot of the current case state.
     Creates an event for audit trail.
@@ -370,6 +511,7 @@ def create_snapshot(tenant_id: str, case_id: str, payload: dict[str, Any]):
     }
 
     # Event
+    payload = payload or {}
     ev = EventModel(
         pk=pk,
         sk=f"EVENT#{case_id}#{iso(now)}",
